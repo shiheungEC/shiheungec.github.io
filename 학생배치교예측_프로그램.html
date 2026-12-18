@@ -285,6 +285,8 @@ tbody tr:hover{ background:#F7FAFF; }
 </div>
 <div style="margin:6px 0 2px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
 <button type="button" id="nonRosterToggle" style="padding:7px 14px;border-radius:18px;border:2px solid #2E7D32;background:#E8F5E9;color:#1B5E20;font-weight:800;font-size:12.5px;cursor:pointer;">✅ 명단 밖 인원 포함 (중도유입·외국국적·신규전입)</button>
+<button type="button" id="inflowToggle" style="padding:7px 14px;border-radius:18px;border:2px solid #2E7D32;background:#E8F5E9;color:#1B5E20;font-weight:800;font-size:12.5px;cursor:pointer;"></button>
+<button type="button" id="cmpToggle" style="padding:7px 14px;border-radius:18px;border:2px solid #8E24AA;background:#F3E5F5;color:#6A1B9A;font-weight:800;font-size:12.5px;cursor:pointer;"></button>
 <button type="button" id="accumToggle" style="padding:7px 14px;border-radius:18px;border:2px solid #2E7D32;background:#E8F5E9;color:#1B5E20;font-weight:800;font-size:12.5px;cursor:pointer;"></button>
 <button type="button" id="spillToggle" style="padding:7px 14px;border-radius:18px;border:2px solid #9E9E9E;background:#F5F5F5;color:#616161;font-weight:800;font-size:12.5px;cursor:pointer;"></button>
 <span id="nonRosterHint" style="font-size:11.5px;color:#666;">클릭하면 바뀌고 학교별·학구별 계산이 다시 됩니다</span>
@@ -787,6 +789,8 @@ let ACTUAL_2027_STUDENTS = { 초등학교:null, 중학교:null, 고등학교:nul
 let ACTUAL_2027_RECORDS = { 초등학교:null, 중학교:null, 고등학교:null };
 let ACTUAL_2027_MATCH = { exact:0, byAddr:0, byNameOnly:0, newOnly:0, ambiguous:[] };
 let ACTUAL_2027_SHEET_WARN = [];
+let ACTUAL_2027_FILTERED = false;
+let ACTUAL_2027_FILTER_NOTE = '';
 function normalizeStudentName(v){
     return String(v == null ? '' : v).replace(/[\s\u200B-\u200D\uFEFF\u00A0]/g,'').trim();
 }
@@ -1038,8 +1042,27 @@ function renderActualSheetLevelAssignBox(){
     box.innerHTML = '';
 
     actualWorkbook.SheetNames.forEach(sheetName => {
-        const guessed = detectOriginLevel(sheetName) || '';
-        const initial = (guessed === '고등학교') ? '' : guessed;
+        let guessed = detectOriginLevel(sheetName) || '';
+        let initial = (guessed === '고등학교') ? '' : guessed;
+        // ⭐ 2027 현황 명단(시트 이름이 "초등학교/중학교/고등학교"인 현재 재학생 명단)은 배치교 학교명으로 학교급을 판별
+        //    초등학교 학교들이 나오면 "유치원 → 초등학교 실배치", 중학교면 "초등학교 → 중학교", 고등학교면 "중학교 → 고등학교"
+        try{
+            const aoaG = XLSX.utils.sheet_to_json(actualWorkbook.Sheets[sheetName], { header:1, defval:'' });
+            const hG = aoaG.findIndex(r => r.some(c => typeof c === 'string' && (c.includes('배치교') || c.includes('학교명'))));
+            const hr = aoaG[hG === -1 ? 0 : hG] || [];
+            const sc = hr.findIndex(h => typeof h === 'string' && (h.includes('배치교') || h.includes('학교명') || h.includes('배정학교')));
+            if(sc >= 0){
+                const rowsG = aoaG.slice((hG === -1 ? 0 : hG) + 1).filter(r => String(r[sc] || '').trim());
+                let best = '', bestRate = 0;
+                ['유치원','초등학교','중학교'].forEach(ot => {
+                    const pool = LEVEL_RULES[ot].targetSchools();
+                    const ok = rowsG.filter(r => { const n = normalizeSchoolName(String(r[sc])); return pool.some(x => normalizeSchoolName(x.name) === n); }).length;
+                    const rate = rowsG.length ? ok / rowsG.length : 0;
+                    if(rate > bestRate){ bestRate = rate; best = ot; }
+                });
+                if(rowsG.length >= 5){ initial = (bestRate >= 0.5) ? best : ''; }
+            }
+        }catch(e){}
 
         const row = document.createElement('div');
         row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 10px;background:#F7F9FB;border-radius:8px;';
@@ -1053,9 +1076,9 @@ function renderActualSheetLevelAssignBox(){
         select.style.cssText = 'padding:6px 10px;border-radius:8px;border:1px solid #ddd;font-size:12.5px;';
         select.innerHTML = `
             <option value="">-- 포함 안 함 --</option>
-            <option value="유치원">👶 유치원 → 초등학교 실배치</option>
-            <option value="초등학교">🎒 초등학교 → 중학교 실배치</option>
-            <option value="중학교">📘 중학교 → 고등학교 실배치</option>
+            <option value="유치원">🎒 초등학교 현황 (2027 초등 재학생 명단 · 초1 실배치 포함)</option>
+            <option value="초등학교">📘 중학교 현황 (2027 중학 재학생 명단 · 중1 실배치 포함)</option>
+            <option value="중학교">🏫 고등학교 현황 (2027 고등 재학생 명단 · 고1 실배치 포함)</option>
         `;
         select.value = initial;
 
@@ -1071,6 +1094,7 @@ function parseActualPlacementData(){
     ACTUAL_2027_STUDENTS = { 초등학교:null, 중학교:null, 고등학교:null };
     ACTUAL_2027_RECORDS = { 초등학교:null, 중학교:null, 고등학교:null };
     ACTUAL_2027_SHEET_WARN = [];
+    ACTUAL_2027_FILTERED = false;
     if(!actualWorkbook){ return; }
 
     const selects = document.querySelectorAll('#actualSheetLevelAssignBox select');
@@ -1097,6 +1121,8 @@ function parseActualPlacementData(){
         const addrColA = headerRow.findIndex(h => typeof h === 'string' && h.includes('주소'));
         // ⭐ 학년 열(있으면) — 동명이인 구분과 "신입생 명단인지" 점검에 사용
         const gradeColA = headerRow.findIndex(h => typeof h === 'string' && (h.includes('학년') || h.includes('연령')));
+        // ⭐ 배치일 열(있으면) — 2027.03.01 이후 배치된 학생을 신규 배치로 판별하는 데 사용
+        const pdColA = headerRow.findIndex(h => typeof h === 'string' && h.includes('배치일'));
 
         if(!ACTUAL_2027_BY_LEVEL[targetLevel]){ ACTUAL_2027_BY_LEVEL[targetLevel] = {}; }
         if(!ACTUAL_2027_STUDENTS[targetLevel]){ ACTUAL_2027_STUDENTS[targetLevel] = {}; }
@@ -1114,7 +1140,7 @@ function parseActualPlacementData(){
             }).length;
             if(ok / rowsAll.length < 0.5){
                 ACTUAL_2027_SHEET_WARN.push(
-                    `"${sel.dataset.sheet}" 시트의 배치교가 ${targetLevel}가 아닙니다(${rowsAll.length}건 중 ${ok}건만 일치)`
+                    `"${sel.dataset.sheet}" 시트: 배치교 ${rowsAll.length}건 중 ${ok}건만 ${targetLevel} 학교와 일치`
                 );
             }
         })();
@@ -1142,7 +1168,8 @@ function parseActualPlacementData(){
                         ct: ct,
                         addr: addrRaw,
                         addrKey: normalizeAddrKey(addrRaw),
-                        grade: gradeColA >= 0 ? String(row[gradeColA] || '').trim() : ''
+                        grade: gradeColA >= 0 ? String(row[gradeColA] || '').trim() : '',
+                        placeDate: pdColA >= 0 ? parsePlaceDate(row[pdColA]) : null
                     };
                     // ⭐ 레코드는 "한 줄 = 한 학생"으로 전부 보관합니다(동명이인도 각각 유지)
                     ACTUAL_2027_RECORDS[targetLevel].push(rec);
@@ -1189,7 +1216,7 @@ function parseActualPlacementData(){
                 + `<div style="font-weight:400;color:#666;font-size:11.5px;margin-top:2px;">${ACTUAL_2027_DUP_NAMES.join(' · ')}</div></div>`
               : '')
           + (function(){
-                // ⭐ 신입생 명단인지 점검 : 학년이 1(또는 만5세 이후)이 아닌 행이 많으면 전체 재학생 명단을 올린 것
+                // ⭐ 전체 재학생 명단도 허용: 2026 명단과 성명+주소를 비교해 같으면 승급, 없으면 신규 배치(배치일 2027.03.01 등)로 구분
                 const all = Object.keys(ACTUAL_2027_RECORDS)
                     .filter(lv => ACTUAL_2027_RECORDS[lv])
                     .reduce((a, lv) => a.concat(ACTUAL_2027_RECORDS[lv]), []);
@@ -1197,12 +1224,55 @@ function parseActualPlacementData(){
                 if(withGrade.length < 10){ return ''; }
                 const notFirst = withGrade.filter(r => !/^(1|1학년|만5세)$/.test(r.grade));
                 if(notFirst.length / withGrade.length < 0.2){ return ''; }
-                return `<div style="color:#C62828;font-weight:700;margin-top:3px;">⚠ 1학년이 아닌 학생이 ${notFirst.length}명 있어요. 3단계에는 <b>2027학년도에 새로 입학·배치되는 학년(초1·중1·고1)만</b> 올려주세요. 전체 재학생 명단을 올리면 계속 다니는 학생이 모두 "신규 배치"로 잡힙니다.</div>`;
+                return `<div style="color:#1565C0;font-weight:700;margin-top:3px;">ℹ 1학년이 아닌 학생이 ${notFirst.length}명 있는 <b>전체 재학생 명단</b>으로 인식했어요. 2026 명단과 <b>성명+주소</b>를 비교해 같으면 "승급(계속 재학)", 2026 명단에 없으면 "신규 배치"로 구분합니다. (결과 계산 후 건수가 표시됩니다)</div><div id="actualFilterNote"></div>`;
             })()
           + (ACTUAL_2027_SHEET_WARN.length
-              ? `<div style="color:#C62828;font-weight:700;margin-top:3px;">⛔ ${ACTUAL_2027_SHEET_WARN.join(' / ')}<div style="font-weight:400;font-size:11.5px;margin-top:2px;">3단계 시트는 <b>출발 학교급</b> 기준이에요 — "유" 시트에는 <b>초등학교 1학년</b> 배치 결과, "초" 시트에는 <b>중학교 1학년</b>, "중" 시트에는 <b>고등학교 1학년</b> 명단을 넣어주세요.</div></div>`
+              ? `<div style="color:#C62828;font-weight:700;margin-top:3px;">⚠ ${ACTUAL_2027_SHEET_WARN.join(' / ')}<div style="font-weight:400;font-size:11.5px;margin-top:2px;">시트 오른쪽 선택 칸이 시트의 배치교와 맞지 않아요. 초등학교 학교들이 적힌 시트는 "초등학교 현황", 중학교 학교들은 "중학교 현황", 고등학교 학교들은 "고등학교 현황"을 고르고, 유치원 시트처럼 반영하지 않을 시트는 "포함 안 함"으로 두세요.</div></div>`
               : '')
         : '';
+}
+
+// ⭐ 전체 재학생 명단이 올라온 경우: 2026 명단(성명+주소)과 비교해 승급 학생은 제외하고 신규 배치만 남깁니다
+function applyActualNewFilter(){
+    if(ACTUAL_2027_FILTERED || !resultRows.length){ return; }
+    const idx = new Set(resultRows.map(r => normalizeStudentName(r.name) + '|' + normalizeAddrKey(r.addr)));
+    const idxName = new Set(resultRows.map(r => normalizeStudentName(r.name)));
+    const THRESH = Date.UTC(2027, 2, 1);
+    const notes = [];
+    Object.keys(ACTUAL_2027_RECORDS).forEach(lv => {
+        const recs = ACTUAL_2027_RECORDS[lv];
+        if(!recs){ return; }
+        const wg = recs.filter(r => r.grade);
+        const nf = wg.filter(r => !/^(1|1학년|만5세)$/.test(r.grade));
+        if(wg.length < 10 || nf.length / wg.length < 0.2){ return; }   // 신입생 명단이면 그대로 사용
+        let promoted = 0, newFirst = 0, newOther = 0, newByDate = 0;
+        const kept = [];
+        recs.forEach(r => {
+            const isFirst = /^(1|1학년|만5세)$/.test(r.grade);
+            const inRoster = idx.has(r.nameKey + '|' + (r.addrKey || '')) || (!r.addrKey && idxName.has(r.nameKey));
+            if(isFirst){ kept.push(r); if(!inRoster){ newFirst++; } return; }   // 새 학교급 1학년 = 실배치 확정 반영
+            if(inRoster){ promoted++; return; }                              // 2026 명단과 같음 → 승급(계속 재학)
+            kept.push(r); newOther++;                                        // 2026 명단에 없음 → 신규 배치(학년 무관)
+            if(r.placeDate && r.placeDate.getTime() >= THRESH){ newByDate++; }
+        });
+        const by = {}, st = {};
+        kept.forEach(r => {
+            by[r.norm] = (by[r.norm] || 0) + 1;
+            if(!st[r.nameKey]){ st[r.nameKey] = []; }
+            st[r.nameKey].push(r);
+        });
+        ACTUAL_2027_RECORDS[lv] = kept;
+        ACTUAL_2027_STUDENTS[lv] = st;
+        ACTUAL_2027_BY_LEVEL[lv] = by;
+        notes.push(`${lv}: 전체 ${recs.length}명 중 승급 ${promoted}명 제외 → 1학년 ${kept.length - newOther}명(2026 명단에 없는 ${newFirst}명 포함) + 학년 중 신규 배치 ${newOther}명(배치일 2027.03.01 이후 ${newByDate}명)`);
+    });
+    ACTUAL_2027_FILTERED = true;
+    ACTUAL_2027_FILTER_NOTE = notes.join(' / ');
+    const el = document.getElementById('actualFilterNote');
+    if(el && notes.length){
+        el.style.cssText = 'color:#1565C0;font-size:12px;margin-top:2px;';
+        el.textContent = '📋 ' + ACTUAL_2027_FILTER_NOTE;
+    }
 }
 
 function handleToFile(file){
@@ -1731,6 +1801,7 @@ startBtn.addEventListener('click', startProcess);
 
 // ⭐ 1순위 추천학교 기준 학교별 집계
 function aggregateBySchool(){
+    applyActualNewFilter();
     const map = {}; // schoolName -> {2027:{특수,일반}, ..., male:n, female:n, district}
     const ratio = getImmigrantRatio();
 
@@ -4239,6 +4310,14 @@ function renderDistMap(){
 //    · 배치가능 인원 = 특수학급 수(복합특수 제외) × 학급당 정원,  과원율 = (학생수 − 배치가능) ÷ 배치가능
 // ══════════════════════════════════════════════════════════════
 let COHORT_BASE_YEAR = 2027;          // 1단계 T.O 파일의 학년도 (2027학년도 T.O 파일을 따로 올리면 2027 고정)
+let COHORT_INFLOW_ON = true;          // 중도유입 인원 반영 ON/OFF (끄면 2027 유입 증가분·해마다 누적 모두 0)
+let COHORT_COMPOUND_FULL = true;     // 복합특수학급은 정원을 꽉 채워 배정한다고 가정 (학생수·정원 모두에 포함)
+const COHORT_COMPOUND_ADD = {        // 신설 복합특수학급 : 해당 연도부터 누적 반영
+    '중학교': [{ year: 2028, school: '산현중', classes: 1 }],
+    '고등학교': [{ year: 2028, school: '배곧2고', classes: 2 }]
+};
+const COHORT_COMPOUND_CAP = { '초등학교': 4, '중학교': 4, '고등학교': 4 };   // 복합특수학급은 학교급 상관없이 1학급 4명
+function cohortCompoundAdded(level, y){ return (COHORT_COMPOUND_ADD[level] || []).filter(a => y >= a.year).reduce((t, a) => t + a.classes, 0); }
 let COHORT_INCLUDE_COMPOUND = true;   // 학생수에 복합특수 학생 포함(보고서 방식). 정원에는 항상 제외
 const COHORT_LOWER = { 초등학교:'유치원', 중학교:'초등학교', 고등학교:'중학교' };
 const COHORT_LEVELS = ['초등학교', '중학교', '고등학교'];
@@ -4289,7 +4368,7 @@ function cohortEntry(level, base, L, t){
 function cohortInflowAll(level, schoolMap){
     const res = {};
     PRED_YEARS.forEach(y => { res[y] = { total: 0, by: {} }; });
-    if(!COHORT_INCLUDE_NONROSTER){ return res; }
+    if(!COHORT_INCLUDE_NONROSTER || !COHORT_INFLOW_ON){ return res; }
     let m = schoolMap || null;
     if(!m){
         if(typeof resultRows === 'undefined' || !resultRows || !resultRows.some(r => r.targetLevel === level)){ return res; }
@@ -4322,7 +4401,7 @@ function cohortLevelSummary(level, useReport){
     const base = cohortBaseYear(level);
     const cap = CLASS_CAPACITY_BY_LEVEL[level] || 6;
     // useReport : 보고서의 학년별 인원으로 계산(📈 학교급 과원율 탭 전용). 학교별 화면은 항상 T.O 파일 값을 씁니다
-    const gradesOf = (lv) => (useReport && COHORT_REPORT_G[lv]) ? COHORT_REPORT_G[lv].slice() : cohortGradeSum(cohortToData(lv), COHORT_INCLUDE_COMPOUND);
+    const gradesOf = (lv) => (useReport && COHORT_REPORT_G[lv]) ? COHORT_REPORT_G[lv].slice() : cohortGradeSum(cohortToData(lv), COHORT_COMPOUND_FULL ? false : COHORT_INCLUDE_COMPOUND);
     const G = gradesOf(level);
     const L = gradesOf(COHORT_LOWER[level]);
     if(!G.length){ return null; }
@@ -4334,7 +4413,8 @@ function cohortLevelSummary(level, useReport){
         if(d.isCompoundRow){ compoundClasses += d.spClasses || d.classes || 0; compoundStudents += (d.grades || []).reduce((a, b) => a + b, 0); return; }
         classes += d.spClasses || 0;
     });
-    const capacity = classes * cap;
+    const cmpCap = COHORT_COMPOUND_CAP[level] || cap;
+    const capacity = classes * cap + (COHORT_COMPOUND_FULL ? compoundClasses * cmpCap : 0);
     const years = {};
     PRED_YEARS.concat([base]).forEach(y => {
         const k = Math.max(0, y - base);
@@ -4346,14 +4426,21 @@ function cohortLevelSummary(level, useReport){
                 r = Object.assign({}, r, { v: e.v, roster: e.roster, assumed: e.assumed });
             }
             st += r.v; if(r.assumed){ assumed = true; }
-            parts.push(r);
+            parts.push(Object.assign({}, r, { v: Math.round(r.v) }));
         }
         if(COHORT_ACCUM_INFLOW){   // 2028년부터 해마다 들어온 중도유입이 졸업 전까지 자리를 차지
             for(let j = base + 1; j <= y; j++){ if(y - j < G.length && inflAll[j]){ st += inflAll[j].total; } }
         }
-        years[y] = { students: st, over: st - capacity, rate: capacity > 0 ? (st - capacity) / capacity : 0, assumed, parts };
+        st = Math.round(st);   // 소수점 없이 반올림
+        const cmpAdd = cohortCompoundAdded(level, y);
+        const cmpCls = compoundClasses + cmpAdd;
+        const cmpFill = COHORT_COMPOUND_FULL ? cmpCls * cmpCap : 0;     // 복합특수학급은 꽉 채워 배정
+        const capY = classes * cap + cmpFill;
+        st += cmpFill;
+        years[y] = { students: st, over: st - capY, rate: capY > 0 ? (st - capY) / capY : 0, assumed, parts, capacity: capY,
+                     classes: classes + (COHORT_COMPOUND_FULL ? cmpCls : 0), cmpClasses: cmpCls, cmpAdd, cmpFill };
     });
-    return { level, base, cap, classes, capacity, G, Gi, inflow27: infl27.total, L, years, compoundClasses, compoundStudents, lowerName: COHORT_LOWER[level] };
+    return { level, base, cap, cmpCap, classes: classes + (COHORT_COMPOUND_FULL ? compoundClasses : 0), classesGeneral: classes, capacity, G, Gi: Gi.map(v => Math.round(v)), inflow27: infl27.total, L, years, compoundClasses, compoundStudents, lowerName: COHORT_LOWER[level] };
 }
 // 학교별 연도 인원 : 기존 학년은 그대로 올라가고, 새 1학년(아래 학교급 최종학년 전체)은
 //   명단의 도보 1순위 배치 비율로 학교에 나눔(그 해 명단이 없으면 현재 1학년 비율)
@@ -4540,14 +4627,15 @@ function renderCohortRate(){
     sums.forEach(S => {
         const y0 = S.years[base];
         html += `<tr><td style="font-weight:800;">${S.level}<div style="font-size:10.5px;font-weight:400;color:#777;">(1학급 ${S.cap}명)</div></td>
-            <td>${S.classes}학급${S.compoundClasses ? `<div style="font-size:10px;color:#8E24AA;">복합 ${S.compoundClasses}학급 제외</div>` : ''}</td>
-            <td>${S.capacity}명<div style="font-size:10px;color:#777;">(${S.classes}학급×${S.cap}명)</div></td>
-            <td>${y0.students}명 / <b style="color:${y0.rate > 0 ? '#C62828' : '#2E7D32'};">${pct(y0.rate)}</b><div style="font-size:10.5px;color:#555;">급당 ${(y0.students / Math.max(1, S.classes)).toFixed(2)}명</div></td>`
+            <td>${S.classes}학급${S.compoundClasses ? `<div style="font-size:10px;color:#8E24AA;">복합 ${S.compoundClasses}학급 ${COHORT_COMPOUND_FULL ? '포함(꽉 채움)' : '제외'}</div>` : ''}</td>
+            <td>${S.capacity}명<div style="font-size:10px;color:#777;">(${S.classesGeneral}학급×${S.cap}명${COHORT_COMPOUND_FULL && S.compoundClasses ? ` + 복합 ${S.compoundClasses}×${S.cmpCap}명` : ''})</div></td>
+            <td>${y0.students}명 / <b style="color:${y0.rate > 0 ? '#C62828' : '#2E7D32'};">${pct(y0.rate)}</b><div style="font-size:10.5px;color:#555;">급당 ${(y0.students / Math.max(1, y0.classes)).toFixed(2)}명</div></td>`
             + fut.map(y => {
                 const o = S.years[y];
                 const formula = o.parts.map((p, i) => `${p.from === 'G' ? short[S.level] : short[S.lowerName]}${p.from === 'G' ? (p.idx + 1) : (S.lowerName === '유치원' ? ['3세', '4세', '5세'][p.idx] : (p.idx + 1))}${p.roster ? '(명단)' : ''} ${p.v}${p.assumed ? '*' : ''}`).reverse().join(' + ');
-                return `<td><b style="font-size:14px;">${o.students}명</b> / <b style="font-size:14px;color:${o.rate > 0 ? '#C62828' : '#2E7D32'};">${pct(o.rate)}</b>
-                    <div style="font-size:10.5px;color:#555;">급당 <b style="color:${o.students / Math.max(1, S.classes) > S.cap ? '#C62828' : '#333'};">${(o.students / Math.max(1, S.classes)).toFixed(2)}명</b> (정원 ${S.cap}명)</div>
+                return `<td><b style="font-size:14px;">${Math.round(o.students)}명</b> / <b style="font-size:14px;color:${o.rate > 0 ? '#C62828' : '#2E7D32'};">${pct(o.rate)}</b>
+                    <div style="font-size:10.5px;color:#555;">급당 <b style="color:${o.students / Math.max(1, o.classes) > S.cap ? '#C62828' : '#333'};">${(o.students / Math.max(1, o.classes)).toFixed(2)}명</b> (정원 ${S.cap}명)</div>
+                    ${COHORT_COMPOUND_FULL && o.cmpClasses ? `<div style="font-size:10px;color:#8E24AA;">복합 ${o.cmpClasses}학급${o.cmpAdd ? `(신설 +${o.cmpAdd})` : ''} × ${S.cmpCap}명 = ${o.cmpFill}명 · 정원 ${o.capacity}명</div>` : ''}
                     <div style="font-size:10px;color:#777;">${base}년 ${formula}</div>${o.assumed ? '<div style="font-size:10px;color:#E65100;">* 자료 없는 학년 — 가장 어린 학년 인원 유지 가정</div>' : ''}</td>`;
             }).join('') + `</tr>`;
     });
@@ -4569,7 +4657,7 @@ function renderCohortRate(){
         html += `<div style="font-size:14px;font-weight:800;color:#0D47A1;margin:16px 0 6px;">학급별(중·고) 급당 학생 수 ${yrs[0]} ~ ${yrs[yrs.length - 1]}</div><div style="display:flex;gap:18px;flex-wrap:wrap;">`;
         perSums.forEach(S => {
             const col = S.level === '중학교' ? '#4CAF28' : '#0A84D6';
-            const vals = yrs.map(y => S.years[y].students / Math.max(1, S.classes));
+            const vals = yrs.map(y => S.years[y].students / Math.max(1, S.years[y].classes));
             const Wd = 400, Hd = 250, pl = 36, pr = 16, pt = 22, pb = 30;
             const vmax = Math.max(10, Math.ceil(Math.max(...vals, S.cap) + 1));
             const xs = (i) => pl + (Wd - pl - pr) * (yrs.length === 1 ? 0.5 : i / (yrs.length - 1));
@@ -4607,7 +4695,7 @@ function renderCohortRate(){
         fut.forEach((y, i) => {
             const r = S.years[y].rate, x = gx + i * (bw + 6);
             const y1 = yv(Math.max(r, 0)), y2 = yv(Math.min(r, 0));
-            svg += `<g><title>${S.level} ${y}년 : ${S.years[y].students}명 / 과원율 ${pct(r)}</title><rect x="${x}" y="${y1}" width="${bw}" height="${Math.max(1, y2 - y1)}" rx="3" fill="${(typeof DMAP_COLORS !== 'undefined' && DMAP_COLORS[y]) || '#888'}"/>`
+            svg += `<g><title>${S.level} ${y}년 : ${Math.round(S.years[y].students)}명 / 과원율 ${pct(r)}</title><rect x="${x}" y="${y1}" width="${bw}" height="${Math.max(1, y2 - y1)}" rx="3" fill="${(typeof DMAP_COLORS !== 'undefined' && DMAP_COLORS[y]) || '#888'}"/>`
                 + `<text x="${x + bw / 2}" y="${r >= 0 ? y1 - 5 : y2 + 13}" text-anchor="middle" font-size="11.5" font-weight="800" fill="${r > 0 ? '#C62828' : '#2E7D32'}">${pct(r)}</text></g>`;
         });
         svg += `<text x="${padL + gi * groupW + groupW / 2}" y="${H - 12}" text-anchor="middle" font-size="13" font-weight="800" fill="#333">${S.level}</text>`;
@@ -5084,7 +5172,7 @@ function renderGrowthPanel(){
             + levels.map(lv => `<tr>
                 <td style="text-align:left;font-weight:700;">${lv.level}</td>
                 <td>${lv.enroll[2026]}명</td>`
-                + PRED_YEARS.map(y => `<td>${lv.enroll[y]}명<div style="font-size:9.5px;font-weight:800;color:${lv.rate[y] >= 0 ? '#C62828' : '#2E7D32'};">${lv.rate[y] > 0 ? '+' : ''}${lv.rate[y]}%</div></td>`).join('')
+                + PRED_YEARS.map(y => `<td>${Math.round(lv.enroll[y])}명<div style="font-size:9.5px;font-weight:800;color:${lv.rate[y] >= 0 ? '#C62828' : '#2E7D32'};">${lv.rate[y] > 0 ? '+' : ''}${Math.round(lv.rate[y])}%</div></td>`).join('')
                 + `</tr>`).join('')
             + `</tbody></table>
         </div>
@@ -5796,6 +5884,8 @@ downloadBtn.addEventListener('click', function(){
 
 (function(){
     const defs = [
+        ['inflowToggle', () => COHORT_INFLOW_ON, v => { COHORT_INFLOW_ON = v; }, '✅ 중도유입 인원 반영 ON', '⬜ 중도유입 인원 반영 OFF'],
+        ['cmpToggle', () => COHORT_COMPOUND_FULL, v => { COHORT_COMPOUND_FULL = v; }, '✅ 복합특수 꽉 채워 배정 (28년 산현중 +1·배곧2고 +2학급)', '⬜ 복합특수 제외 (기존 방식)'],
         ['accumToggle', () => COHORT_ACCUM_INFLOW, v => { COHORT_ACCUM_INFLOW = v; }, '✅ 해마다 중도유입 누적 (2026년 기준 평균)', '⬜ 중도유입 누적 안 함'],
         ['spillToggle', () => COHORT_SPILLOVER, v => { COHORT_SPILLOVER = v; }, '✅ 빈자리 학교로 분산 (2·3순위)', '⬜ 분산 안 함 · 1순위 학교 과원 그대로 (안전)']
     ];
@@ -5806,9 +5896,26 @@ downloadBtn.addEventListener('click', function(){
             b.textContent = on ? onT : offT;
             b.style.background = on ? '#E8F5E9' : '#F5F5F5'; b.style.borderColor = on ? '#2E7D32' : '#9E9E9E'; b.style.color = on ? '#1B5E20' : '#616161';
         };
-        b.addEventListener('click', () => { set(!get()); paint(); try{ renderResultsForCurrentOrigin(); }catch(e){} });
+        b.addEventListener('click', () => { set(!get()); paint(); try{ renderResultsForCurrentOrigin(); }catch(e){} try{ if(document.getElementById('cohortRateBody')){ renderCohortRate(); } }catch(e){} });
         paint();
     });
+})();
+
+// ⭐ 화면에 소수점이 길게(3자리 이상) 나오는 숫자는 반올림해서 정수로 표시합니다 (과원율·학생 분포 등)
+(function(){
+    const RE = /-?\d+\.\d{3,}/g;
+    function fix(root){
+        const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const list = [];
+        while(w.nextNode()){ if(RE.test(w.currentNode.nodeValue)){ list.push(w.currentNode); } RE.lastIndex = 0; }
+        list.forEach(n => { n.nodeValue = n.nodeValue.replace(RE, m => String(Math.round(parseFloat(m)))); });
+    }
+    let busy = false, timer = null;
+    new MutationObserver(() => {
+        if(busy){ return; }
+        clearTimeout(timer);
+        timer = setTimeout(() => { busy = true; try{ fix(document.body); }catch(e){} busy = false; }, 80);
+    }).observe(document.body, { childList:true, subtree:true, characterData:true });
 })();
 </script>
 
